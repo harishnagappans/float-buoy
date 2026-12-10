@@ -1,0 +1,127 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Float Buoy | River Monitoring</title>
+<style>
+:root{color-scheme:dark;font:16px system-ui;background:#0b1521;color:#edf6ff}
+*{box-sizing:border-box}body{max-width:980px;margin:auto;padding:2rem 1rem}h1{font-size:clamp(2rem,6vw,3.7rem);margin:.25rem 0}h2{margin-top:0;font-size:1.15rem}p{line-height:1.55;color:#b9ccdf}small{color:#a6c5de}.tag{color:#80ead8;font-weight:700}.cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(160px,1fr));gap:1rem;margin:1.5rem 0}.card,section{background:#132437;border:1px solid #30475c;border-radius:14px;padding:1rem}output{display:block;font-size:1.45rem;font-weight:700;margin-top:.35rem}section{margin-bottom:1rem}canvas{width:100%;height:250px;display:block}.controls{display:flex;flex-wrap:wrap;gap:.75rem;align-items:center}button,select,textarea{font:inherit;color:inherit;background:#1b344b;border:1px solid #5b7d98;border-radius:8px;padding:.55rem}button{cursor:pointer}textarea{width:100%;margin:.6rem 0;min-height:9rem}.observed{color:#80ead8}.forecast{color:#9cbfff}.threshold{color:#ffba7c}.sr{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
+</style>
+</head>
+<body>
+<header><small class="tag">SIMULATED TELEMETRY</small><h1>Float Buoy</h1><p>River level monitoring and forecasting prototype · Smart India Hackathon 2025 project reconstruction</p></header>
+<div class="controls"><label for="scenario">River scenario</label><select id="scenario"><option value="stable">Stable</option><option value="rising">Rising</option><option value="high">Above demo threshold</option></select><button id="play" type="button" aria-pressed="false">Play simulation</button><button id="step" type="button">Advance one hour</button></div>
+<div class="cards" aria-live="polite"><div class="card">Latest level<output id="level"></output></div><div class="card">Forecast in 3 hours<output id="prediction"></output></div><div class="card">Demo threshold status<output id="status"></output></div></div>
+<section aria-labelledby="chartHeading"><h2 id="chartHeading">River level · metres</h2><p><span class="observed">● Observed</span> · <span class="forecast">┄ Forecast</span> · <span class="threshold">┄ 3.5 m demo threshold</span></p><canvas id="chart" role="img" aria-describedby="chartData"></canvas><p id="chartData" class="sr"></p><small id="time"></small></section>
+<section><h2>LLM briefing prompt</h2><p>Generate a prompt from the current readings for use in an LLM of your choice. This demo performs no model calls.</p><button id="brief" type="button">Generate briefing prompt</button><label class="sr" for="prompt">Generated briefing prompt</label><textarea id="prompt" readonly hidden></textarea></section>
+<footer><p>All readings and thresholds are illustrative. This prototype is for portfolio demonstration only.</p></footer>
+<script>
+'use strict';
+const get = id => document.getElementById(id);
+const threshold = 3.5;
+const scenarios = {stable:[2.2,0.01], rising:[2.4,0.075], high:[3.45,0.065]};
+const chart = get('chart');
+const context = chart.getContext('2d');
+let hour = 11;
+let timer;
+
+function readings() {
+  const [base, slope] = scenarios[get('scenario').value];
+  return Array.from({length:12}, (_, index) => {
+    const sample = hour - 11 + index;
+    return base + slope * Math.min(sample, 24) + 0.035 * Math.sin(sample * 0.8);
+  });
+}
+
+function forecast(values) {
+  const recent = values.slice(-6);
+  const mean = recent.reduce((sum, value) => sum + value, 0) / recent.length;
+  const slope = recent.reduce((sum, value, index) => sum + (index - 2.5) * (value - mean), 0) / 17.5;
+  const last = values.at(-1);
+  return [1, 2, 3].map(lead => Math.max(0, last + slope * lead));
+}
+
+function draw(values, future) {
+  const width = chart.clientWidth;
+  const height = chart.clientHeight;
+  const ratio = window.devicePixelRatio || 1;
+  chart.width = width * ratio;
+  chart.height = height * ratio;
+  context.scale(ratio, ratio);
+  const left = 35, right = width - 10, top = 12, bottom = height - 28;
+  const ceiling = Math.ceil(Math.max(threshold, ...values, ...future) + 0.25);
+  const x = index => left + index * (right - left) / 14;
+  const y = value => bottom - value * (bottom - top) / ceiling;
+  context.font = '12px system-ui';
+  context.fillStyle = '#b9ccdf';
+  for (let value = 0; value <= ceiling; value++) {
+    context.strokeStyle = '#30475c';
+    context.beginPath();context.moveTo(left,y(value));context.lineTo(right,y(value));context.stroke();
+    context.fillText(String(value), 10, y(value) + 4);
+  }
+  context.fillText('−11 h', left, height - 8);
+  context.fillText('Now', x(11) - 14, height - 8);
+  context.fillText('+3 h', right - 28, height - 8);
+  function line(points, start, colour, dashes) {
+    context.strokeStyle = colour;
+    context.lineWidth = 2;
+    context.setLineDash(dashes);
+    context.beginPath();
+    context.moveTo(x(start), y(points[0]));
+    points.slice(1).forEach((value,index) => context.lineTo(x(start + index + 1), y(value)));
+    context.stroke();
+  }
+  line(Array(15).fill(threshold), 0, '#ffba7c', [3,5]);
+  line(values, 0, '#80ead8', []);
+  line([values.at(-1), ...future], 11, '#9cbfff', [7,4]);
+  context.setLineDash([]);
+}
+
+const metres = value => value.toFixed(2) + ' m';
+function render() {
+  const values = readings();
+  const future = forecast(values);
+  const current = values.at(-1);
+  get('level').textContent = metres(current);
+  get('prediction').textContent = metres(future.at(-1));
+  get('status').textContent = current >= threshold ? 'At or above threshold' : future.some(value => value >= threshold) ? 'Crossing forecast' : 'Below threshold';
+  get('time').textContent = 'Simulation hour ' + hour + ' · 12 hourly observations';
+  get('chartData').textContent = 'Observed, oldest first: ' + values.map(metres).join(', ') + '. Forecast, hours one through three: ' + future.map(metres).join(', ') + '.';
+  draw(values, future);
+}
+function advance() {
+  hour++;
+  get('prompt').hidden = true;
+  render();
+}
+get('scenario').addEventListener('change', () => {
+  hour = 11;
+  get('prompt').hidden = true;
+  render();
+});
+get('step').addEventListener('click', advance);
+get('play').addEventListener('click', () => {
+  if (timer) {
+    clearInterval(timer);
+    timer = undefined;
+  } else {
+    timer = setInterval(advance, 1200);
+  }
+  get('play').textContent = timer ? 'Pause simulation' : 'Play simulation';
+  get('play').setAttribute('aria-pressed', String(Boolean(timer)));
+});
+get('brief').addEventListener('click', () => {
+  const values = readings();
+  const future = forecast(values);
+  const prompt = get('prompt');
+  prompt.value = 'Summarise this simulated river monitoring data in three plain-language sentences. Distinguish observations from forecasts and report any crossing of the illustrative 3.50 m threshold. Do not treat the data as a real warning.\nLast 12 hourly observations: ' + values.map(metres).join(', ') + '\nForecast for hours 1–3: ' + future.map(metres).join(', ');
+  prompt.hidden = false;
+  prompt.focus();
+  prompt.select();
+});
+window.addEventListener('resize', render);
+render();
+</script>
+</body>
+</html>
